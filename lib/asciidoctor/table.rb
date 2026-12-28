@@ -497,7 +497,7 @@ class Table::ParserContext
     @buffer = ''
     @cellspecs = []
     @cell_open = false
-    @active_rowspans = [0]
+    @active_rowspans = [[]]
     @column_visits = 0
     @current_row = []
     @linenum = -1
@@ -657,6 +657,7 @@ class Table::ParserContext
     end
 
     1.upto repeat do |i|
+      column_index = next_column_index
       # TODO make column resolving an operation
       if @colcount == -1
         @table.columns << (column = Table::Column.new @table, @table.columns.size + i - 1)
@@ -667,13 +668,14 @@ class Table::ParserContext
           end
         end
       else
-        column = @table.columns[@current_row.size]
+        # NOTE if row is already full, column won't be found; cell still needs a column even though it will be dropped
+        column = @table.columns[column_index] || @table.columns[-1]
       end
 
       cell = Table::Cell.new column, cell_text, cellspec, cursor: (cursor_before_mark = @reader.cursor_before_mark)
       @reader.mark
       unless !cell.rowspan || cell.rowspan == 1
-        activate_rowspan(cell.rowspan, (cell.colspan || 1))
+        activate_rowspan(cell.rowspan, (cell.colspan || 1), column_index)
       end
       @column_visits += (cell.colspan || 1)
       @current_row << cell
@@ -710,17 +712,30 @@ class Table::ParserContext
     @column_visits = 0
     @current_row = []
     @active_rowspans.shift
-    @active_rowspans[0] ||= 0
+    @active_rowspans[0] ||= []
     nil
   end
 
   # Internal: Activate a rowspan. The rowspan Array is consulted when
-  # determining the effective number of cells in the current row.
+  # determining the effective number of cells in the current row and the
+  # column to which the next cell belongs. Each entry in the Array holds the
+  # Range of columns covered by each rowspan that's active in that row.
   #
   # returns nothing
-  def activate_rowspan rowspan, colspan
-    1.upto(rowspan - 1) {|i| @active_rowspans[i] = (@active_rowspans[i] || 0) + colspan }
+  def activate_rowspan rowspan, colspan, column_index
+    covered_columns = column_index...(column_index + colspan)
+    1.upto(rowspan - 1) {|i| (@active_rowspans[i] ||= []) << covered_columns }
     nil
+  end
+
+  # Internal: Resolve the 0-based index of the column for the next cell in the
+  # current row, skipping past any columns covered by an active rowspan.
+  #
+  # returns the Integer index of the column
+  def next_column_index
+    @active_rowspans[0].sort_by(&:begin).reduce @column_visits do |index, covered_columns|
+      covered_columns.begin > index ? index : index + covered_columns.size
+    end
   end
 
   # Internal: Check whether we've met the number of effective columns for the current row.
@@ -733,7 +748,7 @@ class Table::ParserContext
   # Internal: Calculate the effective column visits, which consists of the number of
   # cells plus any active rowspans.
   def effective_column_visits
-    @column_visits + @active_rowspans[0]
+    @column_visits + (@active_rowspans[0].sum(&:size))
   end
 
   # Internal: Advance to the next line (which may come after the parser begins processing

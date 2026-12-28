@@ -1276,6 +1276,73 @@ context 'Tables' do
       end
     end
 
+    test 'should assign correct column to cell that follows cell with colspan' do
+      input = <<~'EOS'
+      [cols="<,^,>s"]
+      |===
+      2+|A |B
+      |a 2+|b
+      |===
+      EOS
+      output = convert_string_to_embedded input
+      assert_css 'table > tbody > tr:nth-child(1) > td:nth-child(1).halign-left[colspan="2"]', output, 1
+      assert_css 'table > tbody > tr:nth-child(1) > td:nth-child(2).halign-right strong', output, 1
+      assert_css 'table > tbody > tr:nth-child(2) > td:nth-child(1).halign-left', output, 1
+      assert_css 'table > tbody > tr:nth-child(2) > td:nth-child(2).halign-center[colspan="2"]', output, 1
+    end
+
+    test 'should assign correct column to cell that follows column covered by rowspan' do
+      input = <<~'EOS'
+      [cols="<,^,>s"]
+      |===
+      .2+|A |B |C
+      |b .3+|c
+      |a |b
+      |a |b
+      |===
+      EOS
+      output = convert_string_to_embedded input
+      assert_css 'table > tbody > tr:nth-child(1) > td:nth-child(1).halign-left[rowspan="2"]', output, 1
+      assert_css 'table > tbody > tr:nth-child(2) > td', output, 2
+      assert_css 'table > tbody > tr:nth-child(2) > td:nth-child(1).halign-center', output, 1
+      assert_css 'table > tbody > tr:nth-child(2) > td:nth-child(2).halign-right[rowspan="3"] strong', output, 1
+      (3..4).each do |n|
+        assert_css %(table > tbody > tr:nth-child(#{n}) > td), output, 2
+        assert_css %(table > tbody > tr:nth-child(#{n}) > td:nth-child(1).halign-left), output, 1
+        assert_css %(table > tbody > tr:nth-child(#{n}) > td:nth-child(2).halign-center), output, 1
+      end
+    end
+
+    test 'calculates colnames correctly when cell with colspan follows column covered by rowspan' do
+      input = <<~'EOS'
+      [cols=3*]
+      |===
+      .2+|A |B |C
+      2+|b
+      |===
+      EOS
+      output = convert_string_to_embedded input, backend: 'docbook'
+      assert_xpath '(//row)[2]/entry', output, 1
+      assert_xpath '(//row)[2]/entry[@namest="col_2"][@nameend="col_3"]', output, 1
+    end
+
+    test 'should drop cell if all columns in row are covered by rowspans' do
+      input = <<~'EOS'
+      [cols=2*]
+      |===
+      .2+|A .2+|B
+      |c
+      |a |b
+      |===
+      EOS
+      using_memory_logger do |logger|
+        output = convert_string_to_embedded input
+        assert_css 'table tr', output, 2
+        assert_xpath '/table/tbody/tr[2]/td[1]/p[text()="a"]', output, 1
+        assert_message logger, :ERROR, '<stdin>: line 4: dropping cell because it exceeds specified number of columns', Hash
+      end
+    end
+
     test 'should drop incomplete row at end of table and log an error' do
       input = <<~'EOS'
       [cols=2*]
